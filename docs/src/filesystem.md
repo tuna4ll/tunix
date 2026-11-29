@@ -382,6 +382,13 @@ new disc's data -- and the new disc's partitions are registered, by the same
 names, which resolve to the newest. `/dev` and the device events follow. The
 drive with the root on it has its tray locked, as Linux locks a mounted disc's.
 
+A partitioner that has written a new table asks for it to be read again with
+`BLKRRPART` on the whole disk, as `sfdisk` and `blockdev --rereadpt` do. The
+disk's partitions are dropped and its table read as a new disc's would be, with
+their `/dev` nodes; as on Linux, not while one of them, or the disk, is
+mounted (`EBUSY`). A partition the new table no longer has keeps a node of no
+size.
+
 ## What is not here
 
 - **One live transaction.** A transaction is checkpointed as soon as it has

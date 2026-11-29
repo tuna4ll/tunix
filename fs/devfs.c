@@ -5,6 +5,7 @@
 #include <tunix/devnum.h>
 #include <tunix/klog.h>
 #include <tunix/kstring.h>
+#include <tunix/partition.h>
 #include <tunix/input.h>
 #include <tunix/framebuffer.h>
 #include <tunix/drm.h>
@@ -150,6 +151,7 @@ static int64_t disk_write(struct vfs_node *node, uint64_t offset, size_t size, c
 }
 
 #define BLKROGET     0x125EUL
+#define BLKRRPART    0x125FUL
 #define BLKGETSIZE   0x1260UL
 #define BLKFLSBUF    0x1261UL
 #define BLKSSZGET    0x1268UL
@@ -164,10 +166,35 @@ static int64_t put_value(uint64_t user_argument, const void *value, size_t size)
     return copy_to_user(user_argument, value, size) == 0 ? 0 : -EFAULT;
 }
 
+// BLKRRPART: a whole disk's partitions read again, after a partitioner wrote
+// its table. As on Linux, not while one of them is mounted.
+static int64_t reread_partitions(const struct block_device *device, const char *name) {
+    if (device->parent != -1) return -EINVAL;
+    int disk = block_device_index_by_name(name);
+    if (disk < 0) return -ENODEV;
+    for (const struct vfs_mount *mount = vfs_mounts(); mount; mount = mount->next) {
+        if (!mount->dev_major) continue;
+        for (int index = 0; index < block_device_count(); index++) {
+            const struct block_device *entry = block_device_at(index);
+            if (entry && (index == disk || (entry->parent == disk && entry->sectors)) &&
+                entry->major == mount->dev_major && entry->minor == mount->dev_minor)
+                return -EBUSY;
+        }
+    }
+    block_drop_partitions(disk);
+    int before = block_device_count();
+    partition_scan_disk(disk);
+    // The new table's partitions get their nodes, as a disc's or a stick's do; a
+    // partition the new table no longer has keeps a node of no size.
+    for (int index = before; index < block_device_count(); index++) devfs_add_block(index);
+    return 0;
+}
+
 static int64_t disk_ioctl(struct vfs_node *node, unsigned long request, uint64_t user_argument) {
     const struct block_device *device = disk_of(node);
     if (!device) return -ENODEV;
     switch (request) {
+    case BLKRRPART: return reread_partitions(device, node->name);
     case BLKGETSIZE64: {
         uint64_t bytes = device->sectors * BLOCK_SECTOR_SIZE;
         return put_value(user_argument, &bytes, sizeof(bytes));
